@@ -61,6 +61,7 @@ python app.py                  # http://localhost:8000
 - [x] Opened `app.py` and confirmed the route at line 114 (`/subjects`)
 - [x] `curl -i http://localhost:8000/students` → 200, JSON
 - [x] `curl -i http://localhost:8000/subjects` → 200, JSON
+- [x] CORS baseline: `curl -si -H "Origin: http://localhost:5173" http://localhost:8000/students | grep -i access-control` → status 200, but **no** `Access-Control-Allow-Origin` header (expected before Flask-CORS; a browser at :5173 would be blocked). Re-run on Day 3 to prove the fix.
 
 Corrections to the agent's inventory:
 
