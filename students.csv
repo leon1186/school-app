@@ -1,0 +1,16 @@
+id,first_name,last_name,age,subject_id
+1,Sophia,Wright,30,1
+2,Anna,Robinson,21,1
+3,Michael,Brown,22,1
+4,Ethan,Wilson,19,2
+5,Isabella,Moore,20,2
+6,Oliver,Jones,23,2
+7,Emily,Williams,18,3
+8,Samantha,Davis,22,3
+9,Daniel,Martinez,24,3
+10,John,Doe,20,4
+11,Jane,Smith,19,4
+12,Bob,Johnson,21,4
+13,Ava,Thomas,22,5
+14,Liam,Taylor,20,5
+15,Mia,Clark,23,5
