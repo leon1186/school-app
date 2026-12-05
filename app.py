@@ -2,9 +2,11 @@
 School API: a Flask + PostgreSQL service exposing students, teachers and subjects.
 """
 from flask import Flask, jsonify
+from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 
 app = Flask(__name__)
+CORS(app, origins=['http://localhost:5173'])
 
 # Connect to the local "school" database using the psycopg (v3) driver.
 app.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://localhost/school'
