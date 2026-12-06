@@ -1,6 +1,10 @@
+
+
+
+
 """
 School API: a Flask + PostgreSQL service exposing students, teachers and subjects.
-"""
+
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
@@ -15,6 +19,28 @@ app.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://localhost/school'
 app.json.sort_keys = False
 
 db = SQLAlchemy(app)
+"""
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from flask import Flask, Response, jsonify, request
+from flask_cors import CORS
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__)
+CORS(app, origins=['http://localhost:5173'])
+
+# Connect to the local "school" database using the psycopg (v3) driver.
+app.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://localhost/school'
+
+# Keep JSON keys in the order we build them instead of alphabetizing them.
+app.json.sort_keys = False
+
+db = SQLAlchemy(app)
+
+# One Polly client shared by every request. Credentials come from ~/.aws, never from code.
+polly = boto3.client('polly', region_name='us-east-1')
+
 
 
 # ---------- Models ----------
@@ -201,6 +227,25 @@ def get_subjects():
         }
         for sub in subjects
     ])
+
+
+#if __name__ == '__main__':
+#    app.run(debug=True, port=8000)
+
+@app.route('/subjects/<int:subject_id>/speech', methods=['GET'])
+def subject_speech(subject_id):
+    """Read a subject's roster aloud with AWS Polly and return it as MP3 audio."""
+    sub = db.get_or_404(Subject, subject_id)
+    teacher = sub.teacher.full_name if sub.teacher else 'no teacher yet'
+    names = ', '.join(s.full_name for s in sub.students) or 'no students yet'
+    text = f'{sub.name}, taught by {teacher}. Students: {names}.'
+    try:
+        result = polly.synthesize_speech(
+            Text=text, VoiceId='Joanna', Engine='neural', OutputFormat='mp3'
+        )
+    except (BotoCoreError, ClientError) as err:
+        return jsonify({'error': f'Polly failed: {err}'}), 502
+    return Response(result['AudioStream'].read(), mimetype='audio/mpeg')
 
 
 if __name__ == '__main__':
