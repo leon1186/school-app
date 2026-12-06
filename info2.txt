@@ -1,0 +1,330 @@
+WEEK 3 - ADD A REACT FRONTEND + AMAZON POLLY TO THE SCHOOL API (lab/demo-flask)
+================================================================================
+
+THE IDEA
+--------
+Problem: The School API only speaks JSON over curl. There is no screen for people,
+         and nothing can read a class roster out loud.
+Fix:     1) A React (Vite) app on :5173 that calls Flask on :8000 (needs CORS).
+         2) A Flask route that asks Amazon Polly to turn a roster sentence into MP3.
+            React never touches AWS keys; Flask does (decision B in PLAN.md).
+
+   Browser: React (Vite)  http://localhost:5173
+        |
+        |  fetch /subjects            (JSON)
+        |  new Audio(/subjects/1/speech)  (MP3)
+        v
+   Flask API  http://localhost:8000   --SQLAlchemy-->  PostgreSQL "school"
+        |
+        |  boto3 synthesize_speech (keys from ~/.aws, never in code)
+        v
+   Amazon Polly (us-east-1, voice Joanna, neural)  --> MP3 bytes back
+
+Run every command from:  ~/codeplatoon/lab/demo-flask   (unless it says cd frontend)
+
+
+1) CHECK AWS + POLLY FROM THE CLI (NO CODE YET)
+-----------------------------------------------
+cd ~/codeplatoon/lab/demo-flask            # Go to the project folder
+aws sts get-caller-identity                # Who am I logged in as on AWS?
+                                           # Expect: JSON with "UserId", "Account", "Arn"
+                                           # If ERROR: run  aws configure  (below)
+
+aws configure                              # Only if the check above failed. It asks for:
+   AWS Access Key ID                       -> your key (from IAM user)
+   AWS Secret Access Key                   -> your secret (never paste it into a file in the repo)
+   Default region name                     -> us-east-1
+   Default output format                   -> json
+                                           # Saves to ~/.aws/credentials + ~/.aws/config
+                                           # boto3 reads the same files automatically
+
+aws polly synthesize-speech \
+  --text "Hello from the school API" \
+  --voice-id Joanna \
+  --engine neural \
+  --output-format mp3 \
+  --region us-east-1 \
+  test.mp3                                 # Ask Polly to turn text into an MP3 file
+
+   --text "..."                            -> what Polly should say
+   --voice-id Joanna                       -> which voice (try Matthew too)
+   --engine neural                         -> the more natural-sounding engine
+   --output-format mp3                     -> audio format to get back
+   --region us-east-1                      -> AWS region that serves the request
+   test.mp3                                -> output file name (last arg, no flag)
+                                           # Expect: JSON with "ContentType": "audio/mpeg"
+
+open test.mp3                              # Play it on macOS (you should hear Joanna)
+rm test.mp3                                # Delete the test file (just audio, nothing lost)
+
+
+2) INSTALL THE BACKEND PACKAGES
+-------------------------------
+source venv/bin/activate                   # Turn on the project's Python env; prompt shows (venv)
+pip install flask-cors boto3               # Install the 2 new libraries
+   flask-cors                              -> adds Access-Control-Allow-Origin header so the
+                                              browser at :5173 may read answers from :8000
+   boto3                                   -> the official Python AWS SDK (talks to Polly)
+
+pip freeze > requirements.txt              # Save ALL installed versions into requirements.txt
+                                           # (> overwrites the file with the new full list)
+grep -i -E "cors|boto3" requirements.txt   # Expect: Flask-Cors==... and boto3==...
+
+printf '.env\n.env.*\nnode_modules/\n*.mp3\n' >> .gitignore
+                                           # Append 4 ignore rules (>> = add to the end)
+   .env  .env.*                            -> secret files never get committed
+   node_modules/                           -> npm packages (huge, re-installable)
+   *.mp3                                   -> test audio files
+cat .gitignore                             # Check the rules were added
+
+
+3) BACKEND CODE (EDIT app.py)
+-----------------------------
+3a) Add next to the other imports at the top:
+
+import boto3                               -> AWS SDK
+from flask import Response                 -> lets us return raw bytes (MP3), not JSON
+from flask_cors import CORS                -> the CORS helper
+
+   (You can also merge Response into the existing line:
+    from flask import Flask, jsonify, Response)
+
+3b) Add right after   app = Flask(__name__)
+
+CORS(app, origins=["http://localhost:5173"])
+                                           -> allow ONLY the Vite dev site to call the API
+polly = boto3.client("polly", region_name="us-east-1")
+                                           -> one Polly client, reused by every request;
+                                              credentials come from ~/.aws (not from code)
+
+3c) Add above   if __name__ == '__main__':
+
+@app.route('/subjects/<int:subject_id>/speech', methods=['GET'])
+def subject_speech(subject_id):
+    """Read a subject's roster aloud with Amazon Polly (returns MP3)."""
+    sub = db.get_or_404(Subject, subject_id)
+    teacher = sub.teacher.full_name if sub.teacher else "no teacher yet"
+    names = ", ".join(s.full_name for s in sub.students) or "no students"
+    text = f"{sub.name} is taught by {teacher}. Students: {names}."
+    result = polly.synthesize_speech(Text=text, VoiceId="Joanna",
+                                     Engine="neural", OutputFormat="mp3")
+    return Response(result["AudioStream"].read(), mimetype="audio/mpeg")
+
+Line by line:
+@app.route('/subjects/<int:subject_id>/speech'  -> new URL; <int:...> only matches numbers
+db.get_or_404(Subject, subject_id)               -> load the subject, or answer 404 if missing
+teacher = ... if sub.teacher else ...            -> teacher's full name, or a fallback phrase
+", ".join(s.full_name for s in sub.students)     -> "Sophia Wright, Anna Robinson, ..."
+   or "no students"                              -> fallback when the list is empty
+text = f"..."                                    -> the sentence Polly will read
+polly.synthesize_speech(...)                     -> send text to Polly, get audio back
+result["AudioStream"].read()                     -> the MP3 bytes
+Response(..., mimetype="audio/mpeg")             -> send bytes back labelled as MP3
+
+Specs:
+   - The SERVER builds the text from the database. The browser can't make Polly say
+     anything it wants or send huge text (cost + abuse control, PLAN.md decision B).
+   - No AWS keys in app.py. boto3 finds them in ~/.aws or AWS_* env vars.
+   - If Flask prints NoCredentialsError -> step 1 isn't done (aws configure).
+
+
+4) TEST THE BACKEND (TWO TERMINALS)
+-----------------------------------
+   -- Terminal 1
+source venv/bin/activate                   # Python env on
+python app.py                              # Start Flask on http://localhost:8000
+                                           # Expect: Running on http://127.0.0.1:8000
+
+   -- Terminal 2
+cd ~/codeplatoon/lab/demo-flask            # Same project folder
+curl -si -H "Origin: http://localhost:5173" http://localhost:8000/students | grep -i access-control
+                                           # Pretend to be the React site, show CORS headers
+   -s                                      -> silent (no progress bar)
+   -i                                      -> include response headers in the output
+   -H "Origin: ..."                        -> send the header a browser would send
+   | grep -i access-control                -> keep only CORS lines (-i = ignore case)
+                                           # Expect: Access-Control-Allow-Origin: http://localhost:5173
+                                           # (Day 1 baseline in NOTES.md showed NOTHING here)
+
+curl -o roster.mp3 http://localhost:8000/subjects/1/speech
+                                           # Download the Mathematics roster as audio
+   -o roster.mp3                           -> save the response to this file
+open roster.mp3                            # Expect: "Mathematics is taught by David Miller..."
+
+curl -i http://localhost:8000/subjects/999/speech
+                                           # Expect: HTTP/1.1 404 NOT FOUND (no such subject)
+rm roster.mp3                              # Delete the test audio
+
+
+5) CREATE THE REACT FRONTEND (VITE)
+-----------------------------------
+cd ~/codeplatoon/lab/demo-flask            # Must be in the project root first
+npm create vite@latest frontend -- --template react
+                                           # Scaffold a React app in a new frontend/ folder
+   npm create vite@latest                  -> run Vite's project generator (newest version)
+   frontend                                -> folder name to create
+   --                                      -> "pass the rest to Vite, not to npm"
+   --template react                        -> React + JavaScript template
+                                           # If it asks questions: pick React, then JavaScript
+
+cd frontend                                # Go into the new app
+npm install                                # Download React + tools into frontend/node_modules
+npm run dev                                # Start the dev server
+                                           # Expect: Local: http://localhost:5173/
+
+
+6) FIRST REACT SCREEN (frontend/src/App.jsx)
+--------------------------------------------
+Heredoc pattern:  cat > FILE << 'EOF' ... EOF
+   cat > FILE   -> write (overwrite) FILE
+   << 'EOF'     -> everything until the line EOF is the file content
+   quoted 'EOF' -> keep text exactly (no $variable expansion; ${API} stays as written)
+
+cat > src/App.jsx << 'EOF'
+import { useEffect, useState } from "react";
+const API = "http://localhost:8000";
+
+export default function App() {
+  const [subjects, setSubjects] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/subjects`).then(r => r.json()).then(setSubjects);
+  }, []);
+  const listen = (id) => new Audio(`${API}/subjects/${id}/speech`).play();
+
+  return (
+    <main>
+      <h1>School</h1>
+      {subjects.map(s => (
+        <div key={s.id}>
+          <h2>{s.subject} ({s.teacher ?? "no teacher"})</h2>
+          <p>{s.students.join(", ")}</p>
+          <button onClick={() => listen(s.id)}>Listen</button>
+        </div>
+      ))}
+    </main>
+  );
+}
+EOF
+                                           # Replace App.jsx (run from inside frontend/)
+
+Line by line:
+import { useEffect, useState }             -> React hooks: state + "run after first render"
+const API = "http://localhost:8000"        -> where Flask lives (one place to change it)
+useState([])                               -> subjects starts as an empty list
+useEffect(() => {...}, [])                 -> run once when the page loads ([] = only once)
+fetch(`${API}/subjects`)                   -> GET the subjects JSON from Flask (needs CORS)
+.then(r => r.json()).then(setSubjects)     -> parse JSON, store it -> page re-renders
+new Audio(`${API}/subjects/${id}/speech`)  -> browser audio player pointing at the Polly route
+.play()                                    -> start playing (after a click: browsers block autoplay)
+subjects.map(s => ...)                     -> one block per subject
+key={s.id}                                 -> unique id React needs for lists
+s.teacher ?? "no teacher"                  -> show fallback when teacher is null
+s.students.join(", ")                      -> list of names as one string
+
+Specs:
+   - Flask must be running, or the page shows nothing (check DevTools Console).
+   - Vite reloads the page by itself when you save App.jsx.
+
+
+RUNNING THE WHOLE STACK (TWO TERMINALS)
+---------------------------------------
+   Terminal 1 (backend)                    Terminal 2 (frontend)
+   cd ~/codeplatoon/lab/demo-flask         cd ~/codeplatoon/lab/demo-flask/frontend
+   source venv/bin/activate                npm run dev
+   python app.py        (:8000)                                 (:5173)
+
+Open http://localhost:5173  -> subjects listed -> click Listen -> hear the roster.
+Stop either server: Ctrl+C in its terminal.
+
+Browser check (PLAN.md decision C):
+   DevTools (Cmd+Option+I) -> Network tab -> request to :8000/subjects = 200
+   Console tab -> NO red "blocked by CORS policy" message
+
+
+ALL COMMANDS (copy-paste ready)
+-------------------------------
+cd ~/codeplatoon/lab/demo-flask
+aws sts get-caller-identity
+aws configure
+aws polly synthesize-speech --text "Hello from the school API" --voice-id Joanna --engine neural --output-format mp3 --region us-east-1 test.mp3
+open test.mp3
+rm test.mp3
+
+source venv/bin/activate
+pip install flask-cors boto3
+pip freeze > requirements.txt
+grep -i -E "cors|boto3" requirements.txt
+printf '.env\n.env.*\nnode_modules/\n*.mp3\n' >> .gitignore
+cat .gitignore
+
+# (edit app.py: imports, CORS + polly client, /subjects/<id>/speech route - section 3)
+
+python app.py
+# --- second terminal ---
+cd ~/codeplatoon/lab/demo-flask
+curl -si -H "Origin: http://localhost:5173" http://localhost:8000/students | grep -i access-control
+curl -o roster.mp3 http://localhost:8000/subjects/1/speech
+open roster.mp3
+curl -i http://localhost:8000/subjects/999/speech
+rm roster.mp3
+
+cd ~/codeplatoon/lab/demo-flask
+npm create vite@latest frontend -- --template react
+cd frontend
+npm install
+cat > src/App.jsx << 'EOF'
+import { useEffect, useState } from "react";
+const API = "http://localhost:8000";
+
+export default function App() {
+  const [subjects, setSubjects] = useState([]);
+  useEffect(() => {
+    fetch(`${API}/subjects`).then(r => r.json()).then(setSubjects);
+  }, []);
+  const listen = (id) => new Audio(`${API}/subjects/${id}/speech`).play();
+
+  return (
+    <main>
+      <h1>School</h1>
+      {subjects.map(s => (
+        <div key={s.id}>
+          <h2>{s.subject} ({s.teacher ?? "no teacher"})</h2>
+          <p>{s.students.join(", ")}</p>
+          <button onClick={() => listen(s.id)}>Listen</button>
+        </div>
+      ))}
+    </main>
+  );
+}
+EOF
+npm run dev
+
+
+HOW IT ALL CONNECTS
+-------------------
+aws configure --> ~/.aws/credentials --(boto3 reads)--> polly client in app.py
+pip install flask-cors boto3 --> requirements.txt --> app.py imports work
+app.py --python app.py--> Flask :8000 --(SQL)--> PostgreSQL school
+npm create vite --> frontend/ --npm install--> node_modules --npm run dev--> React :5173
+React fetch /subjects ------CORS ok-----> Flask --> JSON --> list on screen
+Listen button --> /subjects/<id>/speech --> Flask builds text --> Polly --> MP3 --> plays
+
+
+KEY POINTS
+----------
+- Two servers, two terminals: Flask (:8000) and Vite (:5173). Both must be running.
+- Different port = different "origin", so the browser blocks Flask's answers unless
+  Flask-CORS sends Access-Control-Allow-Origin: http://localhost:5173.
+- AWS keys stay in ~/.aws on your machine, never in app.py, App.jsx, or git.
+  Anything in React code can be read in the browser's DevTools.
+- Flask builds the Polly sentence from the DB, so clients can't make it say anything.
+- Common errors: NoCredentialsError (run aws configure), port 8000 in use (old Flask
+  still running), "blocked by CORS policy" (CORS line missing or wrong origin).
+- Start over on the frontend: rm -rf frontend   (DELETES the whole React app folder
+  and any edits in it), then redo section 5.
+
+DELIVERABLE
+-----------
+- Output of the curl CORS check showing Access-Control-Allow-Origin.
+- Screenshot of http://localhost:5173 listing subjects, and the Network tab showing
+  :8000/subjects = 200 with no CORS error in the Console.
