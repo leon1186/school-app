@@ -1,7 +1,7 @@
 """
 School API: a Flask + PostgreSQL service exposing students, teachers and subjects.
 """
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 
@@ -76,23 +76,98 @@ def index():
     return jsonify({'message': 'School API is running'})
 
 
+# ---------- Helpers ----------
+
+def student_to_dict(s):
+    """One student in the same shape GET /students has always returned."""
+    return {
+        'id': s.id,
+        'first_name': s.first_name,
+        'last_name': s.last_name,
+        'age': s.age,
+        'class': {
+            'subject': s.subject.name,
+            'teacher': s.subject.teacher.full_name if s.subject.teacher else None,
+        },
+    }
+
+
+def validate_student(data):
+    """Return an error message for a bad POST/PUT body, or None if it is fine."""
+    missing = [f for f in ('first_name', 'last_name', 'age', 'subject_id') if data.get(f) in (None, '')]
+    if missing:
+        return f"Missing field(s): {', '.join(missing)}"
+    if not isinstance(data['age'], int) or data['age'] <= 0:
+        return 'age must be a whole number greater than 0'
+    if not isinstance(data['subject_id'], int) or db.session.get(Subject, data['subject_id']) is None:
+        return f"subject_id {data['subject_id']} does not exist"
+    return None
+
+
+@app.errorhandler(404)
+def not_found(error):
+    """Answer 404s with JSON instead of Flask's HTML error page."""
+    return jsonify({'error': 'Not found'}), 404
+
+
+# ---------- Student routes ----------
+
 @app.route('/students', methods=['GET'])
 def get_students():
     """List every student with their subject and that subject's teacher."""
     students = db.session.scalars(db.select(Student).order_by(Student.id)).all()
-    return jsonify([
-        {
-            'id': s.id,
-            'first_name': s.first_name,
-            'last_name': s.last_name,
-            'age': s.age,
-            'class': {
-                'subject': s.subject.name,
-                'teacher': s.subject.teacher.full_name if s.subject.teacher else None,
-            },
-        }
-        for s in students
-    ])
+    return jsonify([student_to_dict(s) for s in students])
+
+
+@app.route('/students/<int:student_id>', methods=['GET'])
+def get_student(student_id):
+    """One student, or 404 if the id does not exist."""
+    student = db.get_or_404(Student, student_id)
+    return jsonify(student_to_dict(student))
+
+
+@app.route('/students', methods=['POST'])
+def create_student():
+    """Add a student from a JSON body: first_name, last_name, age, subject_id."""
+    data = request.get_json(silent=True) or {}
+    error = validate_student(data)
+    if error:
+        return jsonify({'error': error}), 400
+    student = Student(
+        first_name=data['first_name'],
+        last_name=data['last_name'],
+        age=data['age'],
+        subject_id=data['subject_id'],
+    )
+    db.session.add(student)
+    db.session.commit()
+    return jsonify(student_to_dict(student)), 201
+
+
+@app.route('/students/<int:student_id>', methods=['PUT'])
+def update_student(student_id):
+    """Replace a student's fields with the JSON body (same fields as POST)."""
+    student = db.get_or_404(Student, student_id)
+    data = request.get_json(silent=True) or {}
+    error = validate_student(data)
+    if error:
+        return jsonify({'error': error}), 400
+    student.first_name = data['first_name']
+    student.last_name = data['last_name']
+    student.age = data['age']
+    student.subject_id = data['subject_id']
+    db.session.commit()
+    return jsonify(student_to_dict(student))
+
+
+@app.route('/students/<int:student_id>', methods=['DELETE'])
+def delete_student(student_id):
+    """Remove a student. 204 means "done, nothing to send back"."""
+    student = db.get_or_404(Student, student_id)
+    db.session.delete(student)
+    db.session.commit()
+    return '', 204
+
 
 
 @app.route('/teachers', methods=['GET'])
