@@ -6,3 +6,4 @@ text.txt
 .env.*
 node_modules/
 *.mp3
+info*.txt
